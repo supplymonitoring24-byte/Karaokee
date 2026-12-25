@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Videoke Score</title>
+<style>
+:root{--bg:#1d1145;--panel:#2b1b63;--ink:#fff6e8;--hot:#ff4f9a;--gold:#ffd23f;--aqua:#4ee6d0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Trebuchet MS",Verdana,sans-serif}
+main{max-width:900px;margin:auto;padding:16px}
+h1{font-size:2rem;margin:.2em 0;color:var(--gold)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+input{flex:1;min-width:200px;padding:11px;border:2px solid var(--panel);border-radius:6px;font:inherit}
+button{padding:11px 18px;border:0;border-radius:6px;background:var(--hot);color:#1d1145;font:bold 1rem inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+a{color:var(--aqua)}
+.screen{aspect-ratio:16/9;background:#000}
+.screen>*{width:100%;height:100%}
+.meter{display:grid;grid-template-columns:110px 1fr;gap:12px;background:var(--panel);padding:14px;border-radius:6px;align-items:center}
+#note{font-size:2.6rem;color:var(--aqua);text-align:center}
+.bar{height:14px;background:var(--bg);border-radius:9px;overflow:hidden}
+#level{height:100%;width:0;background:var(--gold)}
+#result{text-align:center;padding:20px}
+#score{font-size:7rem;line-height:1;color:var(--gold);font-weight:bold}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin:10px 0}
+#list button{background:var(--panel);color:var(--ink);text-align:left;padding:8px;font-weight:normal}
+#list img{width:100%;display:block;border-radius:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>Videoke Score</h1>
+<p>Wear headphones so the mic hears only your voice.</p>
+<details id="setup"><summary>YouTube API key (optional, shows results here)</summary>
+<div class="row"><input id="key" type="password" placeholder="Paste your API key" aria-label="YouTube API key"><button id="save">Save key</button></div>
+</details>
+<div class="row">
+  <input id="q" type="search" placeholder="Song title, singer, or YouTube link" aria-label="Search songs">
+  <button id="search">Search</button>
+</div>
+<div id="list"></div>
+<div class="screen"><div id="player"></div></div>
+<div class="row">
+  <button id="mic">Turn on mic</button>
+  <button id="finish" disabled>Finish and score</button>
+</div>
+
+<div class="meter">
+  <div id="note">--</div>
+  <div>
+    <div class="bar"><div id="level"></div></div>
+    <p id="status" role="status">Search for a song and turn on the mic.</p>
+  </div>
+</div>
+
+<div id="result" aria-live="polite"></div>
+</main>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+let player, ready = false, ctx, analyser, buf, S;
+
+function reset(){
+  S = {total:0, voiced:0, cents:0, held:0, pairs:0, prev:null, notes:{}};
+  $('result').innerHTML = '';
+}
+reset();
+
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', {
+    playerVars:{playsinline:1, rel:0},
+    events:{
+      onReady:() => ready = true,
+      onStateChange:e => { if(e.data === YT.PlayerState.ENDED) finish(); },
+      onError:() => $('status').textContent = 'This video can’t be played here. Try another one.'
+    }
+  });
+};
+
+try{ $('key').value = localStorage.getItem('ytKey') || ''; }catch(e){}
+$('save').onclick = () => {
+  try{ localStorage.setItem('ytKey', $('key').value.trim()); }catch(e){}
+  $('setup').open = false;
+};
+
+function play(id){
+  if(!ready) return $('status').textContent = 'The player is still loading. Try again.';
+  reset();
+  player.loadVideoById(id);
+  $('list').textContent = '';
+  $('status').textContent = ctx ? 'Sing!' : 'Now turn on the mic.';
+}
+
+async function search(){
+  const key = $('key').value.trim(), q = $('q').value.trim(), list = $('list');
+  if(!q) return;
+  const link = q.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  if(link){ $('q').value = ''; return play(link[1]); }
+  if(!key){
+    window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(q + ' karaoke'), '_blank');
+    list.textContent = 'Copy a video link from YouTube, paste it in the search box, then press Search.';
+    return;
+  }
+  list.textContent = 'Searching…';
+  const params = new URLSearchParams({part:'snippet', type:'video', videoEmbeddable:'true', maxResults:12, q:q + ' karaoke', key});
+  try{
+    const res = await fetch('https://www.googleapis.com/youtube/v3/search?' + params);
+    const data = await res.json();
+    if(!res.ok) throw new Error(data.error.message.replace(/<[^>]*>/g, ''));
+    list.textContent = data.items.length ? '' : 'No songs found.';
+    for(const item of data.items){
+      const card = document.createElement('button'), img = new Image();
+      img.src = item.snippet.thumbnails.medium.url;
+      img.alt = '';
+      const title = new DOMParser().parseFromString(item.snippet.title, 'text/html').body.textContent;
+      card.append(img, title);
+      card.onclick = () => play(item.id.videoId);
+      list.append(card);
+    }
+  }catch(e){
+    list.textContent = 'Search failed: ' + e.message;
+  }
+}
+$('search').onclick = search;
+$('q').onkeydown = e => { if(e.key === 'Enter') search(); };
+
+$('mic').onclick = async () => {
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:true}});
+    ctx = new AudioContext();
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    buf = new Float32Array(analyser.fftSize);
+    $('mic').disabled = true;
+    $('finish').disabled = false;
+    $('status').textContent = 'Mic is on. Play the song and sing.';
+    setInterval(tick, 50);
+  }catch(e){
+    $('status').textContent = 'Mic blocked. Open this page from localhost or https and allow the microphone.';
+  }
+};
+
+// Pitch detection (normalized autocorrelation)
+function pitch(a, rate){
+  const min = Math.floor(rate/1000), max = Math.ceil(rate/75), n = a.length - max;
+  const c = [];
+  for(let lag = min; lag <= max; lag++){
+    let xy = 0, e = 0;
+    for(let i = 0; i < n; i++){
+      xy += a[i]*a[i+lag];
+      e += a[i]*a[i] + a[i+lag]*a[i+lag];
+    }
+    c[lag] = 2*xy/(e || 1);
+  }
+  let lag = min;
+  while(lag < max && c[lag] > 0) lag++;
+  let best = 0;
+  for(let i = lag; i <= max; i++) best = Math.max(best, c[i]);
+  if(best < 0.85) return 0;
+  while(lag < max && c[lag] < best*0.93) lag++;
+  while(lag < max && c[lag+1] > c[lag]) lag++;
+  const l = c[lag-1], m = c[lag], r = c[lag+1] ?? m;
+  const shift = (l - r) / (2*(l - 2*m + r) || 1);
+  return rate / (lag + shift);
+}
+
+function tick(){
+  analyser.getFloatTimeDomainData(buf);
+  const rms = Math.sqrt(buf.reduce((s,v) => s + v*v, 0) / buf.length);
+  $('level').style.width = Math.min(100, rms*500) + '%';
+  const f = rms > 0.02 ? pitch(buf, ctx.sampleRate) : 0;
+  const midi = f ? 69 + 12*Math.log2(f/440) : null;
+  const name = midi === null ? '--' : NAMES[((Math.round(midi)%12)+12)%12];
+  $('note').textContent = name;
+
+  if(!ready || player.getPlayerState() !== 1) return;
+  S.total++;
+  if(midi !== null){
+    S.voiced++;
+    S.cents += Math.abs(midi - Math.round(midi))*100;
+    S.notes[name] = (S.notes[name] || 0) + 1;
+    if(S.prev !== null){
+      S.pairs++;
+      if(Math.abs(midi - S.prev) < 0.5) S.held++;
+    }
+  }
+  S.prev = midi;
+}
+
+function finish(){
+  if(!ctx) return;
+  if(S.voiced < 200){
+    $('result').textContent = 'Not enough singing to score. Sing for at least 10 seconds while the song plays.';
+    return;
+  }
+  const clamp = v => Math.max(0, Math.min(1, v));
+  const tune = clamp((30 - S.cents/S.voiced) / 20);
+  const steady = clamp(S.held / (S.pairs || 1) / 0.85);
+  const effort = clamp(S.voiced / S.total / 0.5);
+  // Humming one note should not score high
+  const used = Object.values(S.notes).filter(n => n > S.voiced*0.03).length;
+  const score = Math.round((tune*40 + steady*35 + effort*25) * clamp(used/5));
+  $('result').innerHTML =
+    `<div id="score">${score}</div>
+     <p>In tune ${Math.round(tune*100)}%, steadiness ${Math.round(steady*100)}%, participation ${Math.round(effort*100)}%, notes used ${used}</p>`;
+  player.pauseVideo();
+}
+
+$('finish').onclick = finish;
+</script>
+</body>
+</html>
